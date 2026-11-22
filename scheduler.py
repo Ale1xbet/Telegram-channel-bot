@@ -131,7 +131,6 @@ async def _schedule_proposal_items(items, now: datetime):
         if (
             scheduled_at.date() < now.date()
             or scheduled_at.date() in used_dates
-            or (scheduled_at.date() == now.date() and scheduled_at <= now)
         ):
             item["scheduled_at"] = None
             await set_media_scheduled_time(item["id"], "")
