@@ -290,10 +290,15 @@ async def main():
                 message_id=message.message_id,
                 reply_markup=proposal_keyboard(proposal_id),
             )
+            user_link = (
+                f'<a href="tg://user?id={user.id}">'
+                f'{html.escape(user.full_name)}</a>'
+            )
             await bot.send_message(
                 ADMIN_ID,
-                f"📨 Предложение №{proposal_id} от {user.full_name} "
-                f"(ID: {user.id}).",
+                f"📨 Предложение №{proposal_id} от {user_link} "
+                f"(ID: <code>{user.id}</code>).",
+                parse_mode="HTML",
             )
         except TelegramAPIError:
             await set_proposal_status(proposal_id, "delivery_failed")
