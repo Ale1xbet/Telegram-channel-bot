@@ -50,6 +50,17 @@ async def init_db():
             )
             """
         )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS proposal_messages (
+                admin_message_id INTEGER PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                source_chat_id INTEGER NOT NULL,
+                source_message_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
         await db.commit()
 
 
@@ -99,6 +110,39 @@ async def create_proposal(
         )
         await db.commit()
         return cursor.lastrowid
+
+
+async def save_proposal_message(
+    admin_message_id: int,
+    user_id: int,
+    source_chat_id: int,
+    source_message_id: int,
+):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT OR REPLACE INTO proposal_messages
+            (admin_message_id, user_id, source_chat_id, source_message_id)
+            VALUES (?, ?, ?, ?)
+            """,
+            (admin_message_id, user_id, source_chat_id, source_message_id),
+        )
+        await db.commit()
+
+
+async def get_proposal_message(admin_message_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT admin_message_id, user_id, source_chat_id, source_message_id
+            FROM proposal_messages
+            WHERE admin_message_id = ?
+            """,
+            (admin_message_id,),
+        )
+        row = await cursor.fetchone()
+        return dict(row) if row else None
 
 
 async def get_pending_proposal(proposal_id: int):

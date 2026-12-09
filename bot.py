@@ -16,6 +16,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     InlineKeyboardButton,
     CallbackQuery,
+    MessageReactionUpdated,
     FSInputFile,
 )
 
@@ -41,6 +42,8 @@ from storage import (
     create_proposal,
     get_pending_proposal,
     set_proposal_status,
+    save_proposal_message,
+    get_proposal_message,
 )
 
 ADMIN_ID = 963194894
@@ -160,11 +163,7 @@ def proposal_keyboard(proposal_id: int):
                 InlineKeyboardButton(
                     text="✅ Одобрить",
                     callback_data=f"proposal:approve:{proposal_id}",
-                ),
-                InlineKeyboardButton(
-                    text="❌ Отклонить",
-                    callback_data=f"proposal:reject:{proposal_id}",
-                ),
+                )
             ]
         ]
     )
@@ -284,36 +283,45 @@ async def main():
             user.full_name,
         )
         try:
-            await bot.copy_message(
+            forwarded = await bot.forward_message(
                 chat_id=ADMIN_ID,
                 from_chat_id=message.chat.id,
                 message_id=message.message_id,
-                reply_markup=proposal_keyboard(proposal_id),
+            )
+            await save_proposal_message(
+                forwarded.message_id,
+                user.id,
+                message.chat.id,
+                message.message_id,
             )
             user_link = (
                 f'<a href="tg://user?id={user.id}">'
                 f'{html.escape(user.full_name)}</a>'
             )
-            await bot.send_message(
+            admin_notice = await bot.send_message(
                 ADMIN_ID,
-                f"📨 Предложение №{proposal_id} от {user_link} "
-                f"(ID: <code>{user.id}</code>).",
+                f"📨 Предложение №{proposal_id} от {user_link}.",
                 parse_mode="HTML",
+                reply_markup=proposal_keyboard(proposal_id),
+                reply_to_message_id=forwarded.message_id,
+            )
+            await save_proposal_message(
+                admin_notice.message_id,
+                user.id,
+                message.chat.id,
+                message.message_id,
             )
         except TelegramAPIError:
             await set_proposal_status(proposal_id, "delivery_failed")
             logger.exception("Could not forward proposal id=%s to admin", proposal_id)
             await message.answer("Не удалось передать предложение администратору. Попробуй позже.")
             return
-        await message.answer("Спасибо! Предложение отправлено на модерацию.")
+        await message.answer("Мы получили твой мем! Спасибо 😈")
 
     @dp.message(Command("start"))
     async def start_handler(message: Message):
         if not is_admin(message):
-            await message.answer(
-                "Привет! Здесь можно предложить публикацию для канала. "
-                "Отправь текст, фото или видео с подписью — администратор проверит предложение."
-            )
+            await message.answer("писать по хуйне, по делу - чс")
             return
         await message.answer(
             "Привет! Выбери действие в меню или отправь фото/видео для очереди.",
@@ -374,19 +382,6 @@ async def main():
             await callback.answer("Предложение уже обработано.", show_alert=True)
             return
 
-        if decision == "reject":
-            await set_proposal_status(proposal_id, "rejected")
-            try:
-                await bot.send_message(
-                    proposal["submitter_id"],
-                    "Спасибо за предложение! К сожалению, в этот раз оно не подойдёт для публикации.",
-                )
-            except TelegramAPIError:
-                logger.info("Could not notify submitter for rejected proposal %s", proposal_id)
-            await callback.message.edit_reply_markup(reply_markup=None)
-            await callback.answer("Предложение отклонено.")
-            return
-
         try:
             content = json.loads(proposal["content"])
             if proposal["content_type"] == "text":
@@ -404,19 +399,48 @@ async def main():
                 )
 
             await set_proposal_status(proposal_id, "approved")
-            try:
-                await bot.send_message(
-                    proposal["submitter_id"],
-                    "Спасибо! Твоё предложение одобрено и добавлено в очередь публикации.",
-                )
-            except TelegramAPIError:
-                logger.info("Could not notify submitter for approved proposal %s", proposal_id)
-
             await callback.message.edit_reply_markup(reply_markup=None)
             await callback.answer("Одобрено и добавлено в очередь.")
         except Exception:
             logger.exception("Could not approve proposal id=%s", proposal_id)
             await callback.answer("Не удалось добавить предложение в очередь.", show_alert=True)
+
+    @dp.message_reaction()
+    async def proposal_reaction_handler(event: MessageReactionUpdated):
+        if event.chat.id != ADMIN_ID:
+            return
+        target = await get_proposal_message(event.message_id)
+        if not target:
+            return
+        try:
+            await bot.set_message_reaction(
+                chat_id=target["source_chat_id"],
+                message_id=target["source_message_id"],
+                reaction=event.new_reaction,
+            )
+        except TelegramAPIError:
+            logger.exception(
+                "Could not relay reaction for proposal message %s", event.message_id
+            )
+
+    @dp.message(F.chat.id == ADMIN_ID, F.reply_to_message)
+    async def proposal_reply_handler(message: Message):
+        target = await get_proposal_message(message.reply_to_message.message_id)
+        if not target:
+            return
+        try:
+            await bot.copy_message(
+                chat_id=target["user_id"],
+                from_chat_id=ADMIN_ID,
+                message_id=message.message_id,
+            )
+            await message.reply("Ответ отправлен автору мема.")
+        except TelegramAPIError:
+            logger.exception(
+                "Could not relay admin reply for proposal message %s",
+                message.reply_to_message.message_id,
+            )
+            await message.reply("Не удалось отправить ответ автору.")
 
     @dp.callback_query(F.data.startswith("queue:"))
     async def queue_page_handler(callback: CallbackQuery):
