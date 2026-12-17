@@ -280,33 +280,17 @@ async def main():
             content_type,
             json.dumps(content, ensure_ascii=False),
             user.id,
-            user.full_name,
+            "Аноним",
         )
         try:
-            forwarded = await bot.forward_message(
+            copied = await bot.copy_message(
                 chat_id=ADMIN_ID,
                 from_chat_id=message.chat.id,
                 message_id=message.message_id,
-            )
-            await save_proposal_message(
-                forwarded.message_id,
-                user.id,
-                message.chat.id,
-                message.message_id,
-            )
-            user_link = (
-                f'<a href="tg://user?id={user.id}">'
-                f'{html.escape(user.full_name)}</a>'
-            )
-            admin_notice = await bot.send_message(
-                ADMIN_ID,
-                f"📨 Предложение №{proposal_id} от {user_link}.",
-                parse_mode="HTML",
                 reply_markup=proposal_keyboard(proposal_id),
-                reply_to_message_id=forwarded.message_id,
             )
             await save_proposal_message(
-                admin_notice.message_id,
+                copied.message_id,
                 user.id,
                 message.chat.id,
                 message.message_id,
@@ -361,7 +345,7 @@ async def main():
             reply_markup=main_keyboard,
         )
 
-    @dp.message(F.text)
+    @dp.message(F.text, F.chat.id != ADMIN_ID)
     async def text_proposal_handler(message: Message):
         if is_admin(message) or message.chat.type != "private":
             return
