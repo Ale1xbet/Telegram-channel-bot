@@ -44,6 +44,8 @@ from storage import (
     set_proposal_status,
     save_proposal_message,
     get_proposal_message,
+    get_pending_hash_duplicates,
+    has_hash_been_sent,
 )
 
 ADMIN_ID = 963194894
@@ -93,6 +95,12 @@ def queue_keyboard(items, page: int, total: int):
         rows.append(navigation)
 
     if total:
+        rows.append([
+            InlineKeyboardButton(
+                text="🔎 Проверить дубли мемов",
+                callback_data="hash_audit",
+            )
+        ])
         rows.append([
             InlineKeyboardButton(
                 text="🗑 Очистить очередь",
@@ -449,6 +457,28 @@ async def main():
         )
         await callback.answer()
 
+    @dp.callback_query(F.data == "hash_audit")
+    async def hash_audit_handler(callback: CallbackQuery):
+        if callback.from_user.id != ADMIN_ID:
+            await callback.answer("Нет доступа.", show_alert=True)
+            return
+
+        duplicates = await get_pending_hash_duplicates()
+        if not duplicates:
+            result = "✅ Дубликатов файлов в текущей очереди не найдено."
+        else:
+            lines = ["⚠️ <b>Найдены одинаковые файлы в очереди:</b>"]
+            for group in duplicates:
+                ids = [int(value) for value in group["ids"].split(",")]
+                lines.append(
+                    f"• ID: {', '.join(map(str, ids))} — копий: {group['amount']}"
+                )
+            lines.append("\\nУдалите лишние публикации через предпросмотр очереди.")
+            result = "\\n".join(lines)
+
+        await callback.message.answer(result, parse_mode="HTML")
+        await callback.answer("Проверка завершена.")
+
     @dp.callback_query(F.data == "clear:confirm")
     async def clear_confirm_handler(callback: CallbackQuery):
         if callback.from_user.id != ADMIN_ID:
@@ -608,6 +638,13 @@ async def main():
         item = await get_pending_media_by_id(media_id)
         if not item:
             await callback.answer("Файл уже отправлен или отсутствует.", show_alert=True)
+            return
+
+        if item.get("content_hash") and await has_hash_been_sent(item["content_hash"], media_id):
+            await callback.answer(
+                "Этот файл уже публиковался ранее. Отправка отменена.",
+                show_alert=True,
+            )
             return
 
         await callback.answer("Отправляю в канал…")

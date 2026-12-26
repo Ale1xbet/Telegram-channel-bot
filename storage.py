@@ -1,8 +1,18 @@
 import aiosqlite
 import uuid
+import hashlib
+import asyncio
 from pathlib import Path
 
 from config import DB_PATH, MEDIA_DIR
+
+
+def _file_hash(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 async def init_db():
@@ -13,6 +23,7 @@ async def init_db():
             CREATE TABLE IF NOT EXISTS media (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 file_path TEXT UNIQUE,
+                content_hash TEXT,
                 content_type TEXT NOT NULL DEFAULT 'photo',
                 caption TEXT,
                 text_content TEXT,
@@ -26,6 +37,8 @@ async def init_db():
 
         cursor = await db.execute("PRAGMA table_info(media)")
         columns = {row[1] for row in await cursor.fetchall()}
+        if "content_hash" not in columns:
+            await db.execute("ALTER TABLE media ADD COLUMN content_hash TEXT")
         if "scheduled_at" not in columns:
             await db.execute("ALTER TABLE media ADD COLUMN scheduled_at TEXT")
         if "content_type" not in columns:
@@ -36,6 +49,17 @@ async def init_db():
             await db.execute("ALTER TABLE media ADD COLUMN text_content TEXT")
         if "is_proposal" not in columns:
             await db.execute("ALTER TABLE media ADD COLUMN is_proposal INTEGER NOT NULL DEFAULT 0")
+
+        # Заполняем хэши для файлов, добавленных до появления проверки дублей.
+        cursor = await db.execute(
+            "SELECT id, file_path FROM media WHERE content_type != 'text' AND content_hash IS NULL"
+        )
+        for media_id, file_path in await cursor.fetchall():
+            try:
+                digest = await asyncio.to_thread(_file_hash, Path(file_path))
+                await db.execute("UPDATE media SET content_hash = ? WHERE id = ?", (digest, media_id))
+            except OSError:
+                pass
 
         await db.execute(
             """
@@ -70,14 +94,15 @@ async def add_media(
     content_type: str = "photo",
     is_proposal: bool = False,
 ):
+    digest = await asyncio.to_thread(_file_hash, Path(file_path))
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             """
             INSERT OR IGNORE INTO media
-            (file_path, content_type, caption, is_proposal)
-            VALUES (?, ?, ?, ?)
+            (file_path, content_type, caption, is_proposal, content_hash)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (file_path, content_type, caption, int(is_proposal)),
+            (file_path, content_type, caption, int(is_proposal), digest),
         )
         await db.commit()
 
@@ -174,7 +199,7 @@ async def get_pending_media():
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
-            SELECT id, file_path, scheduled_at, content_type, caption, text_content, is_proposal
+            SELECT id, file_path, scheduled_at, content_type, caption, text_content, is_proposal, content_hash
             FROM media
             WHERE sent_at IS NULL
             ORDER BY id
@@ -188,7 +213,7 @@ async def get_pending_media_page(limit: int, offset: int = 0):
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
-            SELECT id, file_path, scheduled_at, content_type, caption, text_content, is_proposal FROM media
+            SELECT id, file_path, scheduled_at, content_type, caption, text_content, is_proposal, content_hash FROM media
             WHERE sent_at IS NULL
             ORDER BY id
             LIMIT ? OFFSET ?
@@ -203,7 +228,7 @@ async def get_pending_media_by_id(media_id: int):
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
-            SELECT id, file_path, scheduled_at, content_type, caption, text_content, is_proposal FROM media
+            SELECT id, file_path, scheduled_at, content_type, caption, text_content, is_proposal, content_hash FROM media
             WHERE id = ? AND sent_at IS NULL
             """,
             (media_id,),
@@ -292,3 +317,34 @@ async def clear_pending_media() -> int:
             pass
 
     return len(rows)
+
+
+async def get_pending_hash_duplicates():
+    """Возвращает группы одинаковых файлов, находящихся в очереди."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT content_hash, GROUP_CONCAT(id) AS ids, COUNT(*) AS amount
+            FROM media
+            WHERE sent_at IS NULL AND content_hash IS NOT NULL
+            GROUP BY content_hash HAVING COUNT(*) > 1
+            ORDER BY MIN(id)
+            """
+        )
+        return [dict(row) for row in await cursor.fetchall()]
+
+
+async def has_hash_been_sent(content_hash: str, exclude_id: int) -> bool:
+    if not content_hash:
+        return False
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """
+            SELECT 1 FROM media
+            WHERE content_hash = ? AND sent_at IS NOT NULL AND id != ?
+            LIMIT 1
+            """,
+            (content_hash, exclude_id),
+        )
+        return await cursor.fetchone() is not None
