@@ -45,6 +45,7 @@ from storage import (
     save_proposal_message,
     get_proposal_message,
     get_pending_hash_duplicates,
+    delete_pending_hash_duplicates,
     has_hash_been_sent,
 )
 
@@ -99,7 +100,11 @@ def queue_keyboard(items, page: int, total: int):
             InlineKeyboardButton(
                 text="🔎 Проверить дубли мемов",
                 callback_data="hash_audit",
-            )
+            ),
+            InlineKeyboardButton(
+                text="🧹 Удалить дубли",
+                callback_data="hash_deduplicate",
+            ),
         ])
         rows.append([
             InlineKeyboardButton(
@@ -478,6 +483,24 @@ async def main():
 
         await callback.message.answer(result, parse_mode="HTML")
         await callback.answer("Проверка завершена.")
+
+    @dp.callback_query(F.data == "hash_deduplicate")
+    async def hash_deduplicate_handler(callback: CallbackQuery):
+        if callback.from_user.id != ADMIN_ID:
+            await callback.answer("Нет доступа.", show_alert=True)
+            return
+
+        removed = await delete_pending_hash_duplicates()
+        if removed:
+            result = (
+                f"🧹 Удалено дублирующихся публикаций: {removed}. "
+                "По одному экземпляру каждого файла оставлено в очереди."
+            )
+        else:
+            result = "✅ Дубликатов в очереди нет. Удалять нечего."
+
+        await callback.message.answer(result)
+        await callback.answer("Готово.")
 
     @dp.callback_query(F.data == "clear:confirm")
     async def clear_confirm_handler(callback: CallbackQuery):

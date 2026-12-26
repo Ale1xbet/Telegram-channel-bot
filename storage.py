@@ -335,6 +335,46 @@ async def get_pending_hash_duplicates():
         return [dict(row) for row in await cursor.fetchall()]
 
 
+async def delete_pending_hash_duplicates() -> int:
+    """Удаляет повторные файлы из очереди, оставляя по одному экземпляру каждого хэша."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT id, file_path, content_type
+            FROM media
+            WHERE sent_at IS NULL
+              AND content_hash IS NOT NULL
+              AND id NOT IN (
+                  SELECT MIN(id)
+                  FROM media
+                  WHERE sent_at IS NULL AND content_hash IS NOT NULL
+                  GROUP BY content_hash
+              )
+            """
+        )
+        rows = await cursor.fetchall()
+        if not rows:
+            return 0
+
+        ids = [row["id"] for row in rows]
+        placeholders = ",".join("?" for _ in ids)
+        await db.execute(
+            f"DELETE FROM media WHERE sent_at IS NULL AND id IN ({placeholders})",
+            ids,
+        )
+        await db.commit()
+
+    for row in rows:
+        if row["content_type"] != "text" and row["file_path"]:
+            try:
+                Path(row["file_path"]).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    return len(rows)
+
+
 async def has_hash_been_sent(content_hash: str, exclude_id: int) -> bool:
     if not content_hash:
         return False
