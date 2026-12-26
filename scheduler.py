@@ -58,52 +58,66 @@ def _first_schedule_time(now: datetime) -> datetime:
 
 
 async def _schedule_regular_items(items, now: datetime):
-    scheduled_items = [item for item in items if item["scheduled_at"]]
-    scheduled_times = [
-        datetime.fromisoformat(item["scheduled_at"])
-        for item in scheduled_items
-    ]
-
-    # Исправляем старое расписание, где всем постам назначили один час суток.
-    legacy_same_time = (
-        len(scheduled_times) > 1
-        and len({
-            value.timetz().replace(tzinfo=None)
-            for value in scheduled_times
-        }) == 1
+    # Сначала сохраняем текущий порядок по расписанию, затем уплотняем даты
+    # до одного поста в день без пропусков.
+    items.sort(
+        key=lambda item: (
+            datetime.fromisoformat(item["scheduled_at"])
+            if item.get("scheduled_at") else datetime.max.replace(tzinfo=TIMEZONE)
+        )
     )
-
-    if legacy_same_time:
-        logger.warning("Legacy regular schedule detected; rebuilding random times")
-        for item in items:
-            item["scheduled_at"] = None
-            await set_media_scheduled_time(item["id"], "")
-        scheduled_times = []
-
-    if scheduled_times:
-        next_day = max(value.date() for value in scheduled_times) + timedelta(days=1)
-        first_time = None
+    scheduled = [item for item in items if item.get("scheduled_at")]
+    if scheduled:
+        first_time = datetime.fromisoformat(scheduled[0]["scheduled_at"])
+        # Если первая дата уже прошла, начинаем с ближайшего допустимого дня.
+        if first_time.date() < now.date():
+            first_time = _first_schedule_time(now)
     else:
         first_time = _first_schedule_time(now)
-        next_day = first_time.date()
 
-    for item in items:
-        if item["scheduled_at"]:
-            continue
-
-        if first_time is not None:
+    for index, item in enumerate(items):
+        day = first_time.date() + timedelta(days=index)
+        current = (
+            datetime.fromisoformat(item["scheduled_at"])
+            if item.get("scheduled_at") else None
+        )
+        if index == 0:
             scheduled_at = first_time
-            first_time = None
+        elif current is not None and current.date() == day:
+            # Не меняем время уже корректно назначенного поста.
+            scheduled_at = current
         else:
             scheduled_at = _random_time_on_date(
-                next_day,
+                day, POST_WINDOW_START, POST_WINDOW_END
+            )
+
+        value = scheduled_at.isoformat()
+        if item.get("scheduled_at") != value:
+            await set_media_scheduled_time(item["id"], value)
+            item["scheduled_at"] = value
+
+
+async def shuffle_regular_queue():
+    """Случайно переставляет всю обычную очередь и назначает дни подряд."""
+    pending = await get_pending_media()
+    regular_items = [item for item in pending if not item.get("is_proposal")]
+    if not regular_items:
+        return 0
+
+    random.shuffle(regular_items)
+    now = datetime.now(TIMEZONE)
+    first_time = _first_schedule_time(now)
+    for index, item in enumerate(regular_items):
+        scheduled_at = (
+            first_time if index == 0 else _random_time_on_date(
+                first_time.date() + timedelta(days=index),
                 POST_WINDOW_START,
                 POST_WINDOW_END,
             )
-
+        )
         await set_media_scheduled_time(item["id"], scheduled_at.isoformat())
-        item["scheduled_at"] = scheduled_at.isoformat()
-        next_day = scheduled_at.date() + timedelta(days=1)
+    logger.info("Shuffled entire regular queue (%s items)", len(regular_items))
+    return len(regular_items)
 
 
 async def _schedule_proposal_items(items, now: datetime):

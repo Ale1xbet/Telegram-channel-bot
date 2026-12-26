@@ -28,7 +28,7 @@ from config import (
     POST_WINDOW_END,
     TIMEZONE,
 )
-from scheduler import scheduler_loop, ensure_schedules
+from scheduler import scheduler_loop, ensure_schedules, shuffle_regular_queue
 from storage import (
     add_media,
     count_pending_media,
@@ -710,8 +710,15 @@ async def main():
         file_info = await bot.get_file(photo.file_id)
         file_path = MEDIA_DIR / f"{photo.file_unique_id}_{uuid.uuid4().hex}.jpg"
         await bot.download_file(file_info.file_path, destination=file_path)
-        await add_media(str(file_path), caption=message.caption, content_type="photo")
-        await message.answer("Фото добавлено в очередь.", reply_markup=main_keyboard)
+        should_shuffle = await add_media(str(file_path), caption=message.caption, content_type="photo")
+        if should_shuffle:
+            shuffled = await shuffle_regular_queue()
+            await message.answer(
+                f"Фото добавлено. 🎲 После каждых 10 новых мемов очередь автоматически перемешана ({shuffled} публикаций).",
+                reply_markup=main_keyboard,
+            )
+        else:
+            await message.answer("Фото добавлено в очередь.", reply_markup=main_keyboard)
 
     @dp.message(F.video)
     async def video_handler(message: Message):
@@ -729,8 +736,15 @@ async def main():
         file_info = await bot.get_file(video.file_id)
         file_path = MEDIA_DIR / f"{video.file_unique_id}_{uuid.uuid4().hex}.mp4"
         await bot.download_file(file_info.file_path, destination=file_path)
-        await add_media(str(file_path), caption=message.caption, content_type="video")
-        await message.answer("Видео добавлено в очередь.", reply_markup=main_keyboard)
+        should_shuffle = await add_media(str(file_path), caption=message.caption, content_type="video")
+        if should_shuffle:
+            shuffled = await shuffle_regular_queue()
+            await message.answer(
+                f"Видео добавлено. 🎲 После каждых 10 новых мемов очередь автоматически перемешана ({shuffled} публикаций).",
+                reply_markup=main_keyboard,
+            )
+        else:
+            await message.answer("Видео добавлено в очередь.", reply_markup=main_keyboard)
 
     scheduler_task = asyncio.create_task(scheduler_loop(bot, bot_url))
     try:

@@ -63,6 +63,17 @@ async def init_db():
 
         await db.execute(
             """
+            CREATE TABLE IF NOT EXISTS queue_meta (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                additions_since_shuffle INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        await db.execute(
+            "INSERT OR IGNORE INTO queue_meta (id, additions_since_shuffle) VALUES (1, 0)"
+        )
+        await db.execute(
+            """
             CREATE TABLE IF NOT EXISTS proposals (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 content_type TEXT NOT NULL,
@@ -96,7 +107,7 @@ async def add_media(
 ):
     digest = await asyncio.to_thread(_file_hash, Path(file_path))
     async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
+        cursor = await db.execute(
             """
             INSERT OR IGNORE INTO media
             (file_path, content_type, caption, is_proposal, content_hash)
@@ -104,7 +115,22 @@ async def add_media(
             """,
             (file_path, content_type, caption, int(is_proposal), digest),
         )
+        should_shuffle = False
+        if cursor.rowcount and not is_proposal:
+            await db.execute(
+                "UPDATE queue_meta SET additions_since_shuffle = additions_since_shuffle + 1 WHERE id = 1"
+            )
+            cursor = await db.execute(
+                "SELECT additions_since_shuffle FROM queue_meta WHERE id = 1"
+            )
+            count = (await cursor.fetchone())[0]
+            if count >= 10:
+                await db.execute(
+                    "UPDATE queue_meta SET additions_since_shuffle = 0 WHERE id = 1"
+                )
+                should_shuffle = True
         await db.commit()
+        return should_shuffle
 
 
 async def add_text_media(text_content: str, is_proposal: bool = False):
