@@ -98,26 +98,60 @@ async def _schedule_regular_items(items, now: datetime):
 
 
 async def shuffle_regular_queue():
-    """Случайно переставляет всю обычную очередь и назначает дни подряд."""
+    """Перемешивает обычную очередь, не меняя назначения на текущий день."""
     pending = await get_pending_media()
     regular_items = [item for item in pending if not item.get("is_proposal")]
     if not regular_items:
         return 0
 
-    random.shuffle(regular_items)
     now = datetime.now(TIMEZONE)
-    first_time = _first_schedule_time(now)
-    for index, item in enumerate(regular_items):
-        scheduled_at = (
-            first_time if index == 0 else _random_time_on_date(
-                first_time.date() + timedelta(days=index),
-                POST_WINDOW_START,
-                POST_WINDOW_END,
-            )
+    today = now.date()
+
+    # Текущий день — закрытый для реролла: оставляем назначенные на него
+    # публикации на месте, а все остальные мемы перемешиваем начиная с завтра.
+    today_items = []
+    future_items = []
+    for item in regular_items:
+        scheduled_value = item.get("scheduled_at")
+        try:
+            if scheduled_value:
+                scheduled_dt = datetime.fromisoformat(scheduled_value)
+                if scheduled_dt.tzinfo is None:
+                    scheduled_dt = scheduled_dt.replace(tzinfo=TIMEZONE)
+                scheduled_day = scheduled_dt.astimezone(TIMEZONE).date()
+            else:
+                scheduled_day = None
+        except ValueError:
+            scheduled_day = None
+
+        if scheduled_day == today:
+            today_items.append(item)
+        else:
+            future_items.append(item)
+
+    if not future_items:
+        logger.info(
+            "Queue reroll skipped: all %s regular items are already scheduled for today",
+            len(today_items),
+        )
+        return 0
+
+    random.shuffle(future_items)
+    first_day = today + timedelta(days=1)
+    for index, item in enumerate(future_items):
+        scheduled_at = _random_time_on_date(
+            first_day + timedelta(days=index),
+            POST_WINDOW_START,
+            POST_WINDOW_END,
         )
         await set_media_scheduled_time(item["id"], scheduled_at.isoformat())
-    logger.info("Shuffled entire regular queue (%s items)", len(regular_items))
-    return len(regular_items)
+
+    logger.info(
+        "Shuffled %s future regular items; kept %s items scheduled for today unchanged",
+        len(future_items),
+        len(today_items),
+    )
+    return len(future_items)
 
 
 async def _schedule_proposal_items(items, now: datetime):
